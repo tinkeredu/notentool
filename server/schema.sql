@@ -21,7 +21,7 @@ INSERT INTO sync_state (id, next_revision) VALUES (1, 0)
 ON DUPLICATE KEY UPDATE next_revision = next_revision;
 
 CREATE TABLE IF NOT EXISTS entities (
-  id VARCHAR(64) NOT NULL PRIMARY KEY,
+  id VARCHAR(160) NOT NULL PRIMARY KEY,
   entity_type VARCHAR(40) NOT NULL,
   updated_at BIGINT UNSIGNED NOT NULL,
   updated_by VARCHAR(80) NOT NULL,
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS entities (
 
 CREATE TABLE IF NOT EXISTS conflicts (
   conflict_id VARCHAR(64) NOT NULL PRIMARY KEY,
-  entity_id VARCHAR(64) NOT NULL,
+  entity_id VARCHAR(160) NOT NULL,
   entity_type VARCHAR(40) NOT NULL,
   base_revision BIGINT UNSIGNED NOT NULL,
   current_revision BIGINT UNSIGNED NOT NULL,

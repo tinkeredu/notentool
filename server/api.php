@@ -184,7 +184,7 @@ try {
             }
             foreach ($mutations as $mutation) {
                 if (!is_array($mutation)) fail('Ungültige Mutation.');
-                $id = requireString($mutation, 'id', 80);
+                $id = requireString($mutation, 'id', 160);
                 $type = requireString($mutation, 'table', 50);
                 $updatedAt = (int) ($mutation['updatedAt'] ?? 0);
                 $updatedBy = requireString($mutation, 'updatedBy', 100);
