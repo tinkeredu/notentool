@@ -72,9 +72,11 @@ export async function getServerConfig(): Promise<ServerConfig | null> {
 
 export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
   if (!vault.isUnlocked) throw new Error("Vault ist gesperrt");
-  const previous = await getServerConfig();
+  const previousSecure = await getMetaValue<StoredServerConfig>("serverConfigSecure");
+  const previousLegacy = await getMetaValue<ServerConfig>("serverConfig");
+  const previousUrl = previousSecure?.serverUrl ?? previousLegacy?.serverUrl ?? null;
   const serverUrl = cfg.serverUrl.trim().replace(/\/+$/, "");
-  const serverChanged = previous !== null && previous.serverUrl !== serverUrl;
+  const serverChanged = previousUrl !== null && previousUrl !== serverUrl;
   await setMetaValue("serverConfigSecure", {
     serverUrl,
     tokenCipher: await vault.encryptText(cfg.token.trim()),
