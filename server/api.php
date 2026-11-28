@@ -147,7 +147,7 @@ try {
 
         case 'pull':
             $since = max(0, (int) ($_GET['since'] ?? 0));
-            $stmt = $pdo->prepare('SELECT * FROM entities WHERE revision > ? ORDER BY revision ASC LIMIT 5000');
+            $stmt = $pdo->prepare('SELECT * FROM entities WHERE revision > ? ORDER BY revision ASC');
             $stmt->execute([$since]);
             $rows = array_map('rowOut', $stmt->fetchAll());
             $max = (int) $pdo->query('SELECT COALESCE(MAX(revision), 0) FROM entities')->fetchColumn();
