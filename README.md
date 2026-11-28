@@ -1,50 +1,171 @@
-# tinkeredu – Noten-App
+# tinkeredu Noten-App
 
-Offline-Notenerfassung und -verwaltung für Lehrkräfte. Progressive Web App (PWA) für iPad und Desktop – keine Cloud, kein Server-Backend, alle Daten bleiben lokal auf dem Gerät (IndexedDB, AES-256-verschlüsselt, Entschlüsselung erst nach PIN-Eingabe).
+Offline-fähige Noten- und Unterrichtsverwaltung für iPad, Desktop und Browser — mit zentraler SQL-Synchronisation und clientseitiger Ende-zu-Ende-Verschlüsselung.
 
-**Wichtig:** Ein vergessener PIN bedeutet Datenverlust. Es gibt keine Wiederherstellung – das ist bewusst so (echte Verschlüsselung, kein UI-Schloss). Regelmäßige verschlüsselte Backups („Einstellungen → Export") sind Pflicht; die App erinnert daran.
+## Funktionsumfang
 
-## Installation (fertige Testversion auf eigenem Server)
+- Kurse und Schülerlisten inklusive CSV-Import
+- frei konfigurierbarer, gewichteter Notenbaum
+- Noten 1–6 mit Tendenzen sowie Oberstufen-Punkte 0–15
+- Prozent- und Punkteskalen für Klassenarbeiten
+- schnelles Notenraster mit Kommentaren, Undo und Status (entschuldigt/unentschuldigt)
+- Auswertungen, Leistungsverlauf, Statistik und Notenbesprechungsmodus
+- Checklisten, Material-/Hausaufgaben-Erfassung, Sitzplan, Zufallsauswahl und Schülervermerke
+- verschlüsselte Datei-Backups, lokale und serverseitige Wiederherstellungspunkte
+- Dark Mode und installierbare Progressive Web App
+- Offline-Betrieb mit späterer SQL-Synchronisation und manueller Konfliktentscheidung
 
-Der Ordner [`dist/`](dist/) enthält den kompletten Produktions-Build – statisch, ohne Backend:
+## Architektur
 
-1. Inhalt von `dist/` auf einen beliebigen Webserver hochladen (FTP, Webspace, nginx, Apache, NAS …).
-2. **HTTPS ist Pflicht.** Service Worker und IndexedDB funktionieren nur über `https://` (oder `localhost`). Ohne TLS startet die App nicht installierbar/offline-fähig.
-3. Die App muss im **Root-Pfad** oder in einem Unterordner ohne Basis-Pfad-Änderung erreichbar sein – die Pfade sind relativ aufgebaut.
-4. Einmalig im Browser öffnen – danach ist die App vollständig offline-fähig (Service Worker cached alle Assets).
+Die App besteht aus zwei Teilen:
 
-Es werden keine Cookies, kein Tracking und keine ausgehenden Verbindungen benötigt. Der Server liefert nur statische Dateien aus.
+1. **Frontend/PWA:** React, TypeScript, Vite, Dexie/IndexedDB. Alle fachlichen Daten werden lokal verschlüsselt gespeichert, sodass die App auch ohne Netzwerk vollständig arbeitet.
+2. **Sync-API:** PHP 8 + MySQL/MariaDB. Der Server speichert ausschließlich IDs, Sync-Metadaten und AES-GCM-Ciphertext. Noten, Namen und Kommentare liegen dort **nicht im Klartext** vor.
 
-## App installieren (PWA)
+Jeder Datensatz besitzt UUID, `updatedAt`, `updatedBy` und eine serverseitige Revision. Offline-Änderungen werden in einer lokalen Outbox gesammelt. Beim Sync lädt der Client zuerst seine Outbox hoch und übernimmt danach alle serverseitig neueren Revisionen.
 
-### iPad / iPhone (Safari)
-1. `https://<dein-server>` in Safari öffnen.
-2. Teilen-Symbol → **„Zum Home-Bildschirm"**.
-3. Beim ersten Start PIN festlegen. Danach läuft die App komplett offline.
+Wird derselbe Datensatz auf zwei Geräten seit dem letzten Abgleich geändert, entsteht ein Konflikt. Die App zeigt beide verschlüsselten Versionen entschlüsselt an und lässt einzeln wählen:
 
-### Desktop (Chrome/Edge)
-1. Seite öffnen → Installations-Symbol in der Adressleiste → **Installieren**.
-2. Alternativ: einfach als normale Website nutzen – Offline-Fähigkeit greift auch im Tab.
+- Server-Stand behalten
+- Stand dieses Geräts durchsetzen
 
-### Erste Schritte
-1. PIN festlegen (merken! siehe Warnung oben).
-2. Kurs anlegen → Bewertungsmodus wählen (Noten 1–6 oder Punkte 0–15).
-3. Schüler eintragen oder per CSV importieren.
-4. Notenbaum aufbauen (Kategorien mit Gewicht, Arbeiten mit Datum/Max-Punkten/Skala).
-5. Im Raster eintragen: Note (z. B. `2-`, `2/3`), `e` = entschuldigt, `u` = unentschuldigt, Kommentar pro Zelle.
-6. Regelmäßig unter Einstellungen → **Backup exportieren** die verschlüsselte Datei sichern.
+## Sicherheitsmodell
+
+- Die PIN erzeugt per PBKDF2-SHA-256 einen AES-GCM-256-Schlüssel.
+- Die PIN wird nicht gespeichert und nicht zum Server übertragen.
+- Der Server kennt nur Salt, Iterationszahl und einen Verifier zur PIN-Prüfung auf weiteren Geräten.
+- Das Sync-Token wird im Browser ebenfalls verschlüsselt abgelegt.
+- Eine vergessene PIN bedeutet Datenverlust. Das ist bewusst so gewählt.
+- HTTPS ist für den produktiven Betrieb zwingend empfohlen.
+
+Die SQL-Datenbank ist damit ein zentraler Sync- und Backup-Speicher, aber keine Klartextdatenbank mit Schüler- oder Notendaten.
+
+## Installation auf einem PHP/MySQL-Webserver
+
+### 1. Datenbank anlegen
+
+Legen Sie eine MySQL- oder MariaDB-Datenbank und einen Datenbankbenutzer an. Importieren Sie anschließend:
+
+```bash
+mysql -u USER -p DATENBANK < server/schema.sql
+```
+
+Alternativ kann `server/schema.sql` in phpMyAdmin importiert werden.
+
+### 2. API konfigurieren
+
+Kopieren Sie auf dem Server:
+
+```bash
+cp server/config.sample.php server/config.php
+```
+
+Tragen Sie in `server/config.php` ein:
+
+- Datenbank-DSN (Host und Datenbankname)
+- Datenbankbenutzer und Passwort
+- ein langes zufälliges `SYNC_TOKEN`
+
+Ein Token kann lokal so erzeugt werden:
+
+```bash
+php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"
+```
+
+`server/config.php` enthält Zugangsdaten und darf nicht ins Git-Repository gelangen.
+
+### 3. Frontend bauen
+
+```bash
+npm install
+npm run build
+```
+
+Der Ordner `dist/` enthält die statische PWA.
+
+### 4. Dateien hochladen
+
+Auf dem Webserver sollte ein Verzeichnis etwa so aussehen:
+
+```text
+/notentool/
+  index.html          # aus dist/
+  assets/             # aus dist/
+  manifest.webmanifest
+  pwa-192.png
+  pwa-512.png
+  api.php             # aus server/
+  config.php          # selbst angelegt
+```
+
+`schema.sql` und `config.sample.php` müssen nicht öffentlich erreichbar sein. Idealerweise liegen sie außerhalb des Document Root.
+
+### 5. Erstes Gerät einrichten
+
+1. App über HTTPS öffnen.
+2. PIN festlegen.
+3. In den Einstellungen unter **SQL-Synchronisation** Server-URL und Sync-Token eintragen.
+4. **Speichern & Verbindung testen**, danach **Jetzt synchronisieren**.
+
+Beim ersten Sync werden Vault-Metadaten und alle verschlüsselten Datensätze auf den Server übertragen.
+
+### 6. Weiteres Gerät einrichten
+
+1. App auf dem zweiten Gerät öffnen.
+2. Bereich **SQL-Server** öffnen.
+3. Server-URL und Token eintragen.
+4. Dieselbe PIN wie auf dem ersten Gerät eingeben.
+5. **Mit bestehendem Server-Vault verbinden** wählen.
+
+Danach synchronisieren beide Geräte über denselben verschlüsselten Vault.
+
+## Offline-Arbeit und Sync-Verhalten
+
+- Ohne Netzwerk bleiben alle Funktionen lokal verfügbar.
+- Änderungen werden sofort verschlüsselt in IndexedDB gespeichert.
+- Die Outbox zeigt ausstehende Änderungen im Sync-Badge und in den Einstellungen.
+- Bei Verbindung startet die App automatisch einen debounced Sync; zusätzlich gibt es **Jetzt synchronisieren**.
+- Konflikte werden nicht automatisch überschrieben, sondern einzeln in den Einstellungen entschieden.
+
+## Backups und Wiederherstellung
+
+Es gibt drei unabhängige Ebenen:
+
+1. laufende SQL-Synchronisation aller verschlüsselten Datensätze,
+2. lokale/serverseitige Snapshot-Wiederherstellungspunkte,
+3. manuell herunterladbare verschlüsselte Backup-Dateien.
+
+Ein Restore ist als vollständiger Ersatz gedacht. Beim nächsten Sync ersetzt der Client den Serverbestand vollständig durch den wiederhergestellten Stand.
 
 ## Entwicklung
 
+Voraussetzungen: Node.js, npm, PHP 8 mit `pdo_mysql`, MariaDB/MySQL.
+
 ```bash
-npm ci          # Abhängigkeiten (Node ≥ 20)
-npm run dev     # Dev-Server
-npm run build   # Produktions-Build nach dist/ (inkl. Service Worker)
-npx vitest run  # Unit-Tests der Notenlogik
+npm install
+npm run dev
 ```
 
-Stack: React + TypeScript + Vite + Tailwind; Datenschicht Dexie/IndexedDB mit `vite-plugin-pwa` (Workbox). Neue Datenänderungen bitte in `src/domain/` (reine, getestete Logik), `src/data/` (Persistenz) und `src/app/` (UI) trennen.
+Prüfungen:
 
-## Sync zwischen zwei Geräten
+```bash
+npx vitest run
+npx tsc --noEmit
+npm run lint
+npm run build
+php -l server/api.php
+```
 
-Einstellungen → **Sync im Netz**: ein Gerät erzeugt einen Angebots-Code, das andere antwortet mit einem Antwort-Code (WebRTC DataChannel, manuelles Signaling – kein Server nötig). Konflikte werden pro Datensatz angezeigt und manuell aufgelöst.
+Für einen lokalen API-Test:
+
+```bash
+sudo mysql -e "CREATE DATABASE IF NOT EXISTS notentool_test"
+sudo mysql notentool_test < server/schema.sql
+cp server/config.sample.php server/config.php
+# config.php anpassen
+php -S 127.0.0.1:8097 -t server
+```
+
+## Datenschutz
+
+Die Architektur ist für Schulen mit eigener Infrastruktur gedacht. Es gibt keine Nutzerkonten, keine Cloud-Anbindung, keine Telemetrie und keine externen APIs. Der Betreiber des Webservers bleibt alleiniger Verantwortlicher der Infrastruktur; fachliche Inhalte sind zusätzlich clientseitig verschlüsselt.

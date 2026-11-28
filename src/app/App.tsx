@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { HashRouter, Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
 import { useVault } from "./useVault";
 import { PinGate } from "./PinGate";
@@ -8,12 +8,34 @@ import { SettingsPage } from "./SettingsPage";
 import { BesprechungPage } from "./BesprechungPage";
 import { vault } from "../data/vault";
 import { saveMeta } from "../data/db";
+import { getSyncStatus, subscribeSyncStatus, synchronize, type SyncStatus } from "../data/sync";
 
 export default function App() {
   useVault();
   useEffect(() => {
     document.documentElement.classList.toggle("dark", vault.meta?.theme === "dark");
   }, [vault.meta?.theme]);
+
+  // Offline-first: lokale Writes gehen sofort in IndexedDB/Outbox; dieser
+  // Debounce-Sync uebertragen sie bei vorhandener Verbindung zum SQL-Server.
+  useEffect(() => {
+    if (!vault.isUnlocked) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void synchronize(); }, 1200);
+    };
+    const unsub = vault.subscribe(schedule);
+    const online = () => { void synchronize(); };
+    window.addEventListener("online", online);
+    void synchronize();
+    return () => {
+      window.clearTimeout(timer);
+      unsub();
+      window.removeEventListener("online", online);
+    };
+  }, [vault.isUnlocked]);
+
   if (!vault.isUnlocked) return <PinGate />;
 
   return (
@@ -43,6 +65,7 @@ function Shell() {
             >
               {vault.meta?.theme === "dark" ? "☀" : "☾"}
             </button>
+            <SyncBadge />
             <Link to="/settings" className="text-sm text-neutral-600 px-3 py-2">Einstellungen</Link>
             <button
               className="text-sm px-3 py-2 rounded-lg border"
@@ -63,5 +86,37 @@ function Shell() {
         </Routes>
       </main>
     </div>
+  );
+}
+
+function SyncBadge() {
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  useEffect(() => {
+    const refresh = () => { void getSyncStatus().then(setStatus); };
+    refresh();
+    const unsubSync = subscribeSyncStatus(refresh);
+    const unsubVault = vault.subscribe(refresh);
+    const online = () => refresh();
+    window.addEventListener("online", online);
+    window.addEventListener("offline", online);
+    return () => {
+      unsubSync();
+      unsubVault();
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", online);
+    };
+  }, []);
+  if (!status || status.state === "nicht konfiguriert") return null;
+  const color = status.state === "fehler" || status.state === "konflikte"
+    ? "bg-red-500"
+    : status.state === "offline" || status.pending > 0
+      ? "bg-amber-500"
+      : "bg-emerald-500";
+  return (
+    <Link to="/settings" title={status.detail}
+      className="flex items-center gap-1 text-xs text-neutral-500 px-2 py-2 rounded-lg border">
+      <span className={`inline-block w-2 h-2 rounded-full ${color}`} />
+      Sync{status.pending > 0 ? ` ${status.pending}` : ""}
+    </Link>
   );
 }
