@@ -72,15 +72,22 @@ export async function getServerConfig(): Promise<ServerConfig | null> {
 
 export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
   if (!vault.isUnlocked) throw new Error("Vault ist gesperrt");
+  const previous = await getServerConfig();
+  const serverUrl = cfg.serverUrl.trim().replace(/\/+$/, "");
+  const serverChanged = previous !== null && previous.serverUrl !== serverUrl;
   await setMetaValue("serverConfigSecure", {
-    serverUrl: cfg.serverUrl.trim().replace(/\/+$/, ""),
+    serverUrl,
     tokenCipher: await vault.encryptText(cfg.token.trim()),
   });
   await setMetaValue("serverConfig", null);
   // Erstkonfiguration oder Serverwechsel: Auch Altbestand hochladen, der vor
   // Einfuehrung der Outbox lokal erzeugt wurde. Bereits gesyncrte Rows behalten
   // ihre Revision und erzeugen deshalb keine Konflikte.
-  if ((await getMetaValue<number>("serverRevision")) === null) {
+  if (serverChanged) {
+    await setMetaValue("serverRevision", null);
+    await db.conflicts.clear();
+  }
+  if (serverChanged || (await getMetaValue<number>("serverRevision")) === null) {
     const now = Date.now();
     const rows = await db.rows.toArray();
     await db.outbox.bulkPut(rows.map((row) => ({ id: row.id, queuedAt: now })));
@@ -173,7 +180,7 @@ async function ensureServerVault(cfg: ServerConfig): Promise<void> {
     return;
   }
   if (remote.pinSalt !== vault.meta.pinSalt || remote.pinVerifier !== vault.meta.pinVerifier) {
-    throw new Error("Der Server enthält einen anderen Vault. PIN/Vault passen nicht zusammen.");
+    throw new Error("Der Server enthält einen anderen Vault oder die PIN wurde auf einem anderen Gerät geändert. Bitte Server-Vault in den Einstellungen prüfen.");
   }
 }
 
