@@ -6,21 +6,25 @@ import { parseGrade, formatGrade, applyScale } from "../domain/grade";
 import { displayAverage } from "../domain/calc";
 import type { Course, GradeEntry, Student, TreeNode } from "../domain/types";
 
-// Teacher-calendar-style input grid: rows = students, columns = assessments.
-// Every grade change is undoable; a per-cell status cycles
-// bewertet → entschuldigt → unentschuldigt; each cell has a comment field.
+type AssessmentGroup = { label: string; items: TreeNode[] };
 
-function assessmentsOf(courseId: string): TreeNode[] {
+function assessmentGroupsOf(courseId: string): AssessmentGroup[] {
   const nodes = [...vault.nodes.values()].filter((n) => n.courseId === courseId);
-  const out: TreeNode[] = [];
-  const walk = (parentId: string | null) => {
+  const groups: AssessmentGroup[] = [];
+  const walk = (parentId: string | null, path: string[]) => {
     for (const n of nodes.filter((x) => x.parentId === parentId).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (n.kind === "assessment") out.push(n);
-      else walk(n.id);
+      if (n.kind === "assessment") {
+        const label = path.join(" › ") || "Bewertungen";
+        const last = groups[groups.length - 1];
+        if (last?.label === label) last.items.push(n);
+        else groups.push({ label, items: [n] });
+      } else {
+        walk(n.id, [...path, n.name]);
+      }
     }
   };
-  walk(null);
-  return out;
+  walk(null, []);
+  return groups;
 }
 
 export function GridPanel({ course }: { course: Course }) {
@@ -33,7 +37,8 @@ export function GridPanel({ course }: { course: Course }) {
       .sort((a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName)),
     [course.id, vault.students],
   );
-  const assessments = useMemo(() => assessmentsOf(course.id), [course.id, vault.nodes]);
+  const groups = useMemo(() => assessmentGroupsOf(course.id), [course.id, vault.nodes]);
+  const assessments = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const courseNodes = useMemo(
     () => [...vault.nodes.values()].filter((n) => n.courseId === course.id),
     [course.id, vault.nodes],
@@ -48,44 +53,64 @@ export function GridPanel({ course }: { course: Course }) {
     return m;
   }, [courseEntries]);
 
-  if (!students.length) return <p className="text-neutral-500">Zuerst Schüler im Tab „Schüler" anlegen.</p>;
-  if (!assessments.length) return <p className="text-neutral-500">Zuerst Arbeiten im Tab „Notenbaum" anlegen.</p>;
+  if (!students.length) {
+    return <EmptyState title="Noch keine Schüler" text="Lege zuerst Schüler im Bereich „Schüler“ an." />;
+  }
+  if (!assessments.length) {
+    return <EmptyState title="Noch keine Arbeiten" text="Lege zuerst Kategorien und Arbeiten im Bereich „Notenbaum“ an." />;
+  }
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <button
-          className="min-h-11 px-4 rounded-lg border text-sm disabled:opacity-40"
-          disabled={!canUndo()}
-          onClick={async () => {
-            const label = await undoLast();
-            setUndoMsg(label ? `Rückgängig: ${label}` : "");
-            setTimeout(() => setUndoMsg(""), 3000);
-          }}
-        >
-          ↩ Rückgängig{peekLabel() ? `: ${peekLabel()}` : ""}
-        </button>
-        {undoMsg && <span className="text-sm text-neutral-500">{undoMsg}</span>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">Erfassung</h2>
+          <p className="text-sm text-neutral-500">Tippe eine Zelle an, um Note, Status und Kommentar zu bearbeiten.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            className="min-h-10 rounded-full border px-3 text-sm disabled:opacity-40"
+            disabled={!canUndo()}
+            onClick={async () => {
+              const label = await undoLast();
+              setUndoMsg(label ? `Rückgängig: ${label}` : "");
+              setTimeout(() => setUndoMsg(""), 3000);
+            }}
+          >
+            Rückgängig{peekLabel() ? `: ${peekLabel()}` : ""}
+          </button>
+          {undoMsg && <span className="text-sm text-neutral-500">{undoMsg}</span>}
+        </div>
       </div>
-      <div className="overflow-auto bg-white border rounded-xl">
-        <table className="border-collapse min-w-full">
+      <div className="overflow-auto rounded-2xl border bg-white shadow-sm">
+        <table className="min-w-full border-collapse text-sm">
           <thead>
-            <tr>
-              <th className="sticky left-0 bg-neutral-100 border p-2 text-left text-sm font-medium z-10">Schüler</th>
-              {assessments.map((a) => (
-                <th key={a.id} className="border p-2 text-sm font-medium min-w-24 bg-neutral-100">
-                  {a.name}
-                  {a.maxPoints ? <div className="text-xs font-normal text-neutral-500">/{a.maxPoints} P.</div> : null}
+            <tr className="bg-neutral-50">
+              <th rowSpan={2} className="sticky left-0 z-20 min-w-44 border-b border-r bg-neutral-50 px-3 py-2 text-left font-medium">
+                Schüler
+              </th>
+              {groups.map((group, i) => (
+                <th key={`${group.label}-${i}`} colSpan={group.items.length} className="border-b border-r px-2 py-1.5 text-center text-xs font-medium text-neutral-500">
+                  {group.label}
                 </th>
               ))}
-              <th className="border p-2 text-sm font-medium bg-neutral-100">Ø</th>
-              <th className="border p-2 text-sm font-medium bg-neutral-100">Vorschlag</th>
+              <th rowSpan={2} className="border-b border-r px-2 py-2 text-center font-medium">Ø</th>
+              <th rowSpan={2} className="border-b px-2 py-2 text-center font-medium">Vorschlag</th>
+            </tr>
+            <tr className="bg-white">
+              {assessments.map((a) => (
+                <th key={a.id} className="min-w-28 border-b border-r px-2 py-2 text-center font-medium">
+                  <div className="leading-tight">{a.name}</div>
+                  {a.maxPoints ? <div className="text-xs font-normal text-neutral-400">/{a.maxPoints} P.</div> : null}
+                  {a.date ? <div className="text-xs font-normal text-neutral-400">{a.date}</div> : null}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {students.map((s) => (
-              <tr key={s.id}>
-                <th className="sticky left-0 bg-white border p-2 text-left text-sm font-normal whitespace-nowrap z-10">
+            {students.map((s, rowIndex) => (
+              <tr key={s.id} className={rowIndex % 2 ? "bg-neutral-50/70" : "bg-white"}>
+                <th className="sticky left-0 z-10 border-b border-r bg-inherit px-3 py-2 text-left font-normal whitespace-nowrap">
                   {s.lastName}, {s.firstName}
                 </th>
                 {assessments.map((a) => (
@@ -104,14 +129,28 @@ export function GridPanel({ course }: { course: Course }) {
   );
 }
 
+function EmptyState({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="rounded-2xl border border-dashed bg-white p-8 text-center">
+      <h2 className="font-medium">{title}</h2>
+      <p className="mt-1 text-sm text-neutral-500">{text}</p>
+    </div>
+  );
+}
+
 function AvgCell({ course, student, nodes, entries }: {
   course: Course; student: Student; nodes: TreeNode[]; entries: GradeEntry[];
 }) {
   const avg = displayAverage(nodes, entries, student.id, course.gradingMode);
+  const color = avg === null
+    ? ""
+    : course.gradingMode === "points"
+      ? avg >= 11 ? "text-emerald-700" : avg <= 5 ? "text-red-700" : "text-neutral-800"
+      : avg <= 2.5 ? "text-emerald-700" : avg >= 4.5 ? "text-red-700" : "text-neutral-800";
   return (
     <>
-      <td className="border p-2 text-center text-sm">{avg === null ? "—" : avg.toFixed(2).replace(".", ",")}</td>
-      <td className="border p-2 text-center text-sm font-medium">
+      <td className="border-b border-r px-2 py-2 text-center text-neutral-500">{avg === null ? "—" : avg.toFixed(2).replace(".", ",")}</td>
+      <td className={`border-b px-2 py-2 text-center font-semibold ${color}`}>
         {avg === null ? "—" : course.gradingMode === "points" ? avg.toFixed(1) : formatGrade(avg)}
       </td>
     </>
@@ -121,30 +160,26 @@ function AvgCell({ course, student, nodes, entries }: {
 function Cell({ course, student, node, entry }: {
   course: Course; student: Student; node: TreeNode; entry?: GradeEntry;
 }) {
-  const [text, setText] = useState<string | null>(null);
-  const [comment, setComment] = useState(entry?.comment ?? "");
+  const [open, setOpen] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const [showComment, setShowComment] = useState(!!entry?.comment);
-
   const status = entry?.status ?? null;
   const tasks = node.taskMaxes && node.taskMaxes.length > 1 ? node.taskMaxes : null;
-  const [taskText, setTaskText] = useState<string[] | null>(null);
-  const displayText = text ?? (entry
-    ? entry.status === "excused" ? "e" : entry.status === "unexcused" ? "u"
-      : course.gradingMode === "points" ? String(entry.points ?? "")
-      : entry.value !== null ? formatGrade(entry.value) : ""
-    : "");
 
-  const save = async (patch: Partial<GradeEntry>, _label?: string) => {
-    // Always look the entry up in the vault: the `entry` prop can be stale,
-    // and a second entry for the same (student, node) must never be created.
+  const display = entry
+    ? entry.status === "excused" ? "ent."
+      : entry.status === "unexcused" ? "unent."
+      : course.gradingMode === "points" ? `${entry.points ?? ""} P.`
+      : entry.value !== null ? formatGrade(entry.value) : ""
+    : "";
+
+  const save = async (patch: Partial<GradeEntry>) => {
     const prev = entry ?? [...vault.entries.values()].find(
       (e) => e.courseId === course.id && e.studentId === student.id && e.nodeId === node.id,
     );
     const next: GradeEntry = {
       id: prev?.id ?? `${course.id}:${student.id}:${node.id}`,
       courseId: course.id, studentId: student.id, nodeId: node.id,
-      status: "graded", value: null, points: null, comment: comment,
+      status: "graded", value: null, points: null, comment: "",
       ...prev, ...patch, updatedAt: 0, updatedBy: "",
     };
     await vault.put("entries", next);
@@ -157,141 +192,204 @@ function Cell({ course, student, node, entry }: {
     });
   };
 
-  const commitText = async () => {
-    const t = (text ?? "").trim();
-    setText(null);
+  const saveMainValue = async (raw: string, comment: string): Promise<boolean> => {
+    const t = raw.trim();
     if (!t) {
-      if (entry) await save({ status: "excused", value: null, points: null }, "leer");
-      setInvalid(false);
-      return;
+      // Leer gelassen bedeutet im Editor „unverändert“ — sonst würde schon das
+      // Oeffnen zum Kommentieren eine vorhandene Bewertung versehentlich ersetzen.
+      if (entry) await save({ comment });
+      return true;
     }
-    if (t === "e") { await save({ status: "excused", value: null, points: null }, "entschuldigt"); return; }
-    if (t === "u") { await save({ status: "unexcused", value: null, points: null }, "unentschuldigt"); return; }
     if (node.maxPoints) {
       const p = Number(t.replace(",", "."));
-      if (!Number.isFinite(p) || p < 0 || p > node.maxPoints) { setInvalid(true); return; }
-      const scaleId = node.scaleId ?? course.scaleId;
-      const scale = scaleId ? vault.scales.get(scaleId) : null;
-      const pct = (p / node.maxPoints) * 100;
-      const g = scale ? applyScale(pct, scale.thresholds) : null;
-      if (course.gradingMode === "points") {
-        await save({ status: "graded", points: g, value: null }, `${p} P. → ${g ?? "?"} P.`);
-      } else {
-        await save({ status: "graded", value: g, points: null }, `${p} P. → ${g ? formatGrade(g) : "?"}`);
-      }
-      setInvalid(false);
-      return;
+      if (!Number.isFinite(p) || p < 0 || p > node.maxPoints) return false;
+      const scale = vault.scales.get(node.scaleId ?? course.scaleId ?? "");
+      const g = scale ? applyScale((p / node.maxPoints) * 100, scale.thresholds) : null;
+      await save(course.gradingMode === "points"
+        ? { status: "graded", points: g, value: null, taskPoints: null, comment }
+        : { status: "graded", value: g, points: null, taskPoints: null, comment });
+      return true;
     }
     if (course.gradingMode === "points") {
       const p = Number(t.replace(",", "."));
-      if (!Number.isFinite(p) || p < 0 || p > 15) { setInvalid(true); return; }
-      await save({ status: "graded", points: p, value: null }, `${p} P.`);
+      if (!Number.isFinite(p) || p < 0 || p > 15) return false;
+      await save({ status: "graded", points: p, value: null, taskPoints: null, comment });
     } else {
       const v = parseGrade(t);
-      if (v === null) { setInvalid(true); return; }
-      await save({ status: "graded", value: v, points: null }, formatGrade(v));
+      if (v === null) return false;
+      await save({ status: "graded", value: v, points: null, taskPoints: null, comment });
     }
-    setInvalid(false);
+    return true;
   };
 
-  const commitTasks = async () => {
-    if (!taskText || !tasks) return;
+  const saveTaskValues = async (values: string[], comment: string): Promise<boolean> => {
+    if (!tasks) return false;
     const vals = tasks.map((_, i) => {
-      const t = (taskText[i] ?? "").trim().replace(",", ".");
+      const t = (values[i] ?? "").trim().replace(",", ".");
       return t === "" ? null : Number(t);
     });
-    if (vals.some((v, i) => v !== null && (!Number.isFinite(v) || v < 0 || v > tasks[i]))) {
-      setInvalid(true);
-      return;
-    }
+    if (vals.some((v, i) => v !== null && (!Number.isFinite(v) || v < 0 || v > tasks[i]))) return false;
     const allEmpty = vals.every((v) => v === null);
     const sum = vals.reduce<number>((a, v) => a + (v ?? 0), 0);
     const totalMax = tasks.reduce((a, b) => a + b, 0);
-    const scaleId = node.scaleId ?? course.scaleId;
-    const scale = scaleId ? vault.scales.get(scaleId) : null;
-    const pct = (sum / totalMax) * 100;
-    const g = scale ? applyScale(pct, scale.thresholds) : null;
+    const scale = vault.scales.get(node.scaleId ?? course.scaleId ?? "");
+    const g = scale ? applyScale((sum / totalMax) * 100, scale.thresholds) : null;
     if (allEmpty) {
-      await save({ status: "excused", value: null, points: null, taskPoints: null }, "leer");
-    } else if (course.gradingMode === "points") {
-      await save({ status: "graded", points: g, value: null, taskPoints: vals }, `Σ${sum} → ${g ?? "?"} P.`);
+      if (entry) await save({ comment });
     } else {
-      await save({ status: "graded", value: g, points: null, taskPoints: vals }, `Σ${sum} → ${g ? formatGrade(g) : "?"}`);
+      await save(course.gradingMode === "points"
+        ? { status: "graded", points: g, value: null, taskPoints: vals, comment }
+        : { status: "graded", value: g, points: null, taskPoints: vals, comment });
     }
-    setTaskText(null);
-    setInvalid(false);
+    return true;
   };
 
-  const border = status === "unexcused" ? "border-red-300" : status === "excused" ? "border-amber-300" : "";
+  const cellTone = status === "unexcused"
+    ? "bg-red-50 text-red-700 ring-red-200"
+    : status === "excused"
+      ? "bg-amber-50 text-amber-800 ring-amber-200"
+      : entry
+        ? "bg-blue-50/70 text-blue-900 ring-blue-100"
+        : "bg-white text-neutral-400 ring-transparent hover:bg-neutral-50";
+
   return (
-    <td className={`border p-1 align-top ${border}`}>
-      {tasks ? (
-        <div className="flex flex-col gap-0.5">
-          {tasks.map((m, i) => (
-            <div key={i} className="flex items-center gap-1">
-              <input
-                className={`w-14 min-h-9 text-center text-xs rounded border ${invalid ? "outline outline-2 outline-red-500" : ""}`}
-                inputMode="decimal"
-                placeholder={`A${i + 1}`}
-                value={taskText?.[i] ?? String(entry?.taskPoints?.[i] ?? "")}
-                onChange={(e) => {
-                  const t = [...(taskText ?? tasks.map((_, j) => String(entry?.taskPoints?.[j] ?? "")))];
-                  t[i] = e.target.value;
-                  setTaskText(t);
-                }}
-                onBlur={commitTasks}
-                onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-              />
-              <span className="text-xs text-neutral-400">/{m}</span>
-            </div>
-          ))}
-          <span className="text-xs text-center font-medium">
-            {entry?.status === "graded"
-              ? (course.gradingMode === "points" ? `${entry.points ?? "?"} P.` : entry.value !== null ? formatGrade(entry.value) : "—")
-              : ""}
-          </span>
-        </div>
-      ) : (
-      <input
-        className={`w-20 min-h-11 text-center text-sm rounded ${invalid ? "outline outline-2 outline-red-500 bg-red-50" : ""}`}
-        value={displayText}
-        placeholder={node.maxPoints ? "Pkt." : course.gradingMode === "points" ? "0–15" : ""}
-        title="Note · 'e' = entschuldigt · 'u' = unentschuldigt"
-        onFocus={(e) => { setText(entry?.status === "excused" || entry?.status === "unexcused" ? "" : e.target.value); e.target.select(); }}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commitText}
-        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-      />
-      )}
-      <div className="flex gap-1 justify-center mt-0.5">
+    <>
+      <td className="border-b border-r p-1 text-center">
         <button
-          className={`text-xs px-1.5 rounded ${status === "excused" ? "bg-amber-200" : "text-neutral-400"}`}
-          title="Entschuldigt fehlend"
-          onClick={() => save({ status: status === "excused" ? "graded" : "excused", value: null, points: null }, "entschuldigt")}
-        >e</button>
-        <button
-          className={`text-xs px-1.5 rounded ${status === "unexcused" ? "bg-red-200" : "text-neutral-400"}`}
-          title="Unentschuldigt fehlend"
-          onClick={() => save({ status: status === "unexcused" ? "graded" : "unexcused", value: null, points: null }, "unentschuldigt")}
-        >u</button>
-        <button
-          className={`text-xs px-1.5 rounded ${entry?.comment ? "bg-blue-100" : "text-neutral-400"}`}
-          title="Kommentar"
-          onClick={() => setShowComment((v) => !v)}
-        >✎</button>
-      </div>
-      {showComment && (
-        <input
-          className="w-full mt-1 border rounded px-1.5 py-1 text-xs"
-          placeholder="Kommentar"
-          value={comment}
-          onChange={(e) => setComment(e.target.value)}
-          onBlur={async () => {
-            if (entry && comment !== entry.comment) await save({ comment }, "Kommentar");
-            if (!entry && !comment) setShowComment(false);
+          type="button"
+          className={`min-h-12 w-full rounded-lg px-2 ring-1 transition-colors ${cellTone}`}
+          onClick={() => { setInvalid(false); setOpen(true); }}
+        >
+          <span className="block text-base font-medium leading-5">{display || "·"}</span>
+          {entry?.comment && <span className="mt-0.5 block truncate text-xs font-normal text-neutral-500">{entry.comment}</span>}
+        </button>
+      </td>
+      {open && (
+        <CellEditor
+          course={course} student={student} node={node} entry={entry} tasks={tasks}
+          invalid={invalid}
+          onClose={() => setOpen(false)}
+          onSave={async (mode, raw, taskValues, comment) => {
+            let ok = true;
+            if (mode === "excused" || mode === "unexcused") {
+              await save({ status: mode, value: null, points: null, taskPoints: null, comment });
+            } else if (tasks) {
+              ok = await saveTaskValues(taskValues, comment);
+            } else {
+              ok = await saveMainValue(raw, comment);
+            }
+            setInvalid(!ok);
+            if (ok) setOpen(false);
           }}
         />
       )}
-    </td>
+    </>
+  );
+}
+
+function CellEditor({ course, student, node, entry, tasks, invalid, onClose, onSave }: {
+  course: Course;
+  student: Student;
+  node: TreeNode;
+  entry?: GradeEntry;
+  tasks: number[] | null;
+  invalid: boolean;
+  onClose: () => void;
+  onSave: (mode: "graded" | "excused" | "unexcused", raw: string, taskValues: string[], comment: string) => Promise<void>;
+}) {
+  const initialRaw = entry?.status === "graded" && !node.maxPoints
+    ? course.gradingMode === "points" ? String(entry.points ?? "") : entry.value !== null ? formatGrade(entry.value) : ""
+    : "";
+  const [mode, setMode] = useState<"graded" | "excused" | "unexcused">(entry?.status ?? "graded");
+  const [raw, setRaw] = useState(initialRaw);
+  const [taskValues, setTaskValues] = useState<string[]>(() => tasks?.map((_, i) => String(entry?.taskPoints?.[i] ?? "")) ?? []);
+  const [comment, setComment] = useState(entry?.comment ?? "");
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/35 p-4" onClick={onClose}>
+      <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-4">
+          <h3 className="text-lg font-semibold">{node.name}</h3>
+          <p className="text-sm text-neutral-500">{student.lastName}, {student.firstName}{node.maxPoints ? ` · maximal ${node.maxPoints} Punkte` : ""}</p>
+        </div>
+        <div className="mb-4 grid grid-cols-3 gap-2">
+          {([
+            ["graded", "Bewertet"],
+            ["excused", "Entschuldigt"],
+            ["unexcused", "Unentschuldigt"],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`min-h-11 rounded-xl border px-2 text-sm ${mode === value ? "border-blue-500 bg-blue-50 font-medium text-blue-700" : "text-neutral-600"}`}
+              onClick={() => setMode(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {mode === "graded" && (
+          tasks ? (
+            <div className="mb-4 space-y-2">
+              {tasks.map((max, i) => (
+                <label key={i} className="flex items-center gap-3 text-sm">
+                  <span className="w-20 text-neutral-500">Aufgabe {i + 1}</span>
+                  <input
+                    autoFocus={i === 0}
+                    className="min-h-11 w-24 rounded-lg border px-3 text-center"
+                    inputMode="decimal"
+                    value={taskValues[i] ?? ""}
+                    onChange={(e) => {
+                      const next = [...taskValues];
+                      next[i] = e.target.value;
+                      setTaskValues(next);
+                    }}
+                  />
+                  <span className="text-neutral-400">/ {max}</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <label className="mb-4 block text-sm">
+              <span className="mb-1 block text-neutral-500">{node.maxPoints ? "Erreichte Punkte" : course.gradingMode === "points" ? "Punkte 0–15" : "Note"}</span>
+              <input
+                autoFocus
+                className="min-h-12 w-full rounded-xl border px-4 text-center text-lg"
+                inputMode="decimal"
+                value={raw}
+                placeholder={node.maxPoints ? `0–${node.maxPoints} · leer = unverändert` : course.gradingMode === "points" ? "0–15" : "z. B. 2, 2- oder 3+"}
+                onChange={(e) => setRaw(e.target.value)}
+              />
+            </label>
+          )
+        )}
+        <label className="mb-4 block text-sm">
+          <span className="mb-1 block text-neutral-500">Kommentar</span>
+          <textarea
+            className="min-h-20 w-full rounded-xl border px-3 py-2"
+            value={comment}
+            placeholder="optional"
+            onChange={(e) => setComment(e.target.value)}
+          />
+        </label>
+        {invalid && <p className="mb-3 text-sm text-red-600">Eingabe passt nicht zum erlaubten Wertebereich.</p>}
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            className="min-h-11 flex-1 rounded-xl bg-blue-600 px-4 font-medium text-white disabled:opacity-50"
+            onClick={async () => {
+              setBusy(true);
+              try { await onSave(mode, raw, taskValues, comment); }
+              finally { setBusy(false); }
+            }}
+          >
+            Speichern
+          </button>
+          <button type="button" className="min-h-11 rounded-xl border px-4" onClick={onClose}>Abbrechen</button>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -64,6 +64,8 @@ export type VaultMeta = {
   pinSalt: string; // base64
   pinVerifier: string; // base64 ciphertext of a known plaintext
   pinIterations: number;
+  keyWrapped?: string; // PIN-verschlüsselter Master-Key für die Row-Verschlüsselung
+  keyId?: string; // stabile, nicht geheime Kennung desselben Master-Keys über PIN-Wechsel hinweg
   lastBackupAt: number | null;
   backupReminderDays: number;
   theme?: "light" | "dark";

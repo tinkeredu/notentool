@@ -49,6 +49,8 @@ export class Vault {
       pinSalt: kp.salt,
       pinIterations: kp.iterations,
       pinVerifier: kp.verifier,
+      keyWrapped: kp.wrappedKey,
+      keyId: crypto.randomUUID(),
       lastBackupAt: null,
       backupReminderDays: 7,
     };
@@ -56,13 +58,49 @@ export class Vault {
     this.emit();
   }
 
+  // Zweitgerät: dieselbe PIN/derselbe Schlüssel wie im Server-Vault,
+  // aber eine eigene Geräte-ID für Sync und Konflikterkennung.
+  async setupFromServer(pin: string, remote: Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier" | "keyWrapped" | "keyId">): Promise<boolean> {
+    const key = await unlock(pin, remote.pinSalt, remote.pinIterations, remote.pinVerifier, remote.keyWrapped);
+    if (!key) return false;
+    this.key = key;
+    this.meta = {
+      deviceId: crypto.randomUUID(),
+      pinSalt: remote.pinSalt,
+      pinIterations: remote.pinIterations,
+      pinVerifier: remote.pinVerifier,
+      keyWrapped: remote.keyWrapped,
+      keyId: remote.keyWrapped ? (remote.keyId ?? crypto.randomUUID()) : undefined,
+      lastBackupAt: null,
+      backupReminderDays: 7,
+    };
+    await saveMeta(this.meta);
+    await this.loadAll();
+    this.emit();
+    return true;
+  }
+
   async unlock(pin: string): Promise<boolean> {
     if (!this.meta) return false;
     const key = await unlock(
-      pin, this.meta.pinSalt, this.meta.pinIterations, this.meta.pinVerifier,
+      pin, this.meta.pinSalt, this.meta.pinIterations, this.meta.pinVerifier, this.meta.keyWrapped,
     );
     if (!key) return false;
     this.key = key;
+    if (!this.meta.keyWrapped) {
+      // Migration älterer lokaler Vaults: Der bisherige PIN-Key wird selbst
+      // zum Master-Key. Dadurch bleiben Rows, Snapshots und das verschluesselte
+      // Sync-Token ohne Reverschluesselung gueltig; nur die PIN-Huelle wird neu.
+      const legacySalt = this.meta.pinSalt;
+      const migrated = await createPinKeys(pin, key);
+      this.key = migrated.key;
+      this.meta.pinSalt = migrated.salt;
+      this.meta.pinIterations = migrated.iterations;
+      this.meta.pinVerifier = migrated.verifier;
+      this.meta.keyWrapped = migrated.wrappedKey;
+      this.meta.keyId = `legacy-${legacySalt}`;
+      await saveMeta(this.meta);
+    }
     await this.loadAll();
     this.emit();
     return true;
@@ -78,20 +116,22 @@ export class Vault {
   }
 
   async changePin(newPin: string): Promise<void> {
-    const kp = await createPinKeys(newPin);
-    const oldKey = this.key;
-    this.key = kp.key;
+    if (!this.key) throw new Error("vault locked");
+    // Nur den Master-Key neu einwickeln. Der Datenbestand bleibt unverändert
+    // lesbar und muss nicht erneut durch den Sync geschoben werden.
+    const kp = await createPinKeys(newPin, this.key);
     this.meta!.pinSalt = kp.salt;
     this.meta!.pinVerifier = kp.verifier;
     this.meta!.pinIterations = kp.iterations;
+    this.meta!.keyWrapped = kp.wrappedKey;
+    this.meta!.keyId ??= crypto.randomUUID();
     await saveMeta(this.meta!);
-    // re-encrypt every row under the new key
-    const rows = await db.rows.toArray();
-    for (const row of rows) {
-      const plain = await decryptJson(oldKey!, row.blob);
-      row.blob = await encryptJson(this.key, plain);
-      await db.rows.put(row);
-    }
+  }
+
+  async updateCryptoMeta(remote: Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier" | "keyWrapped" | "keyId">): Promise<void> {
+    if (!this.meta) return;
+    this.meta = { ...this.meta, ...remote };
+    await saveMeta(this.meta);
   }
 
   // ---------- loading ----------
@@ -99,8 +139,13 @@ export class Vault {
   private async loadAll(): Promise<void> {
     const rows = await db.rows.toArray();
     for (const row of rows) {
-      const entity = await decryptJson<any>(this.key!, row.blob);
-      this.mapFor(row.table).set(row.id, entity);
+      if (row.deleted) continue;
+      try {
+        const entity = await decryptJson<any>(this.key!, row.blob);
+        if (entity && typeof entity === "object") this.mapFor(row.table).set(row.id, entity);
+      } catch {
+        // Rows encrypted under an old/different key must never crash the vault.
+      }
     }
     await this.dedupeEntries();
     for (const t of ALL_TABLES) this.touch(t);
@@ -155,10 +200,14 @@ export class Vault {
       ...entity, updatedAt: Date.now(), updatedBy: this.meta.deviceId,
     };
     const blob = await encryptJson(this.key, stamped);
+    const existing = await db.rows.get(stamped.id);
     await db.rows.put({
       id: stamped.id, table, updatedAt: stamped.updatedAt,
       updatedBy: stamped.updatedBy, blob,
+      revision: existing?.revision,
+      deleted: false,
     });
+    await db.outbox.put({ id: stamped.id, queuedAt: Date.now() });
     this.mapFor(table).set(stamped.id, stamped);
     this.touch(table);
     this.emit();
@@ -172,9 +221,27 @@ export class Vault {
   }
 
   async remove(table: TableName, id: string): Promise<void> {
-    await db.rows.delete(id);
+    if (!this.key || !this.meta) throw new Error("vault locked");
+    const existing = await db.rows.get(id);
+    const stamped = { updatedAt: Date.now(), updatedBy: this.meta.deviceId };
+    const blob = await encryptJson(this.key, { deleted: true });
+    await db.rows.put({
+      id, table, updatedAt: stamped.updatedAt, updatedBy: stamped.updatedBy,
+      blob, revision: existing?.revision, deleted: true,
+    });
+    await db.outbox.put({ id, queuedAt: Date.now() });
     this.mapFor(table).delete(id);
     this.touch(table);
+    this.emit();
+  }
+
+  // Server-Rows ohne erneutes Queueing übernehmen (Pull bzw. bestätigte Push-Revisionen).
+  async applyRemoteRows(rows: EncryptedRow[]): Promise<void> {
+    await db.rows.bulkPut(rows);
+    this.courses.clear(); this.students.clear(); this.nodes.clear();
+    this.entries.clear(); this.scales.clear(); this.checklists.clear();
+    this.incidents.clear(); this.seatplans.clear(); this.notes.clear();
+    await this.loadAll();
     this.emit();
   }
 
@@ -198,6 +265,18 @@ export class Vault {
     try { return await decryptJson(this.key, row.blob); } catch { return null; }
   }
 
+  // Kleine nicht-personenbezogene Geheimnisse (z. B. das Sync-Token) mit demselben
+  // Master-Key schützen statt sie plaintext in IndexedDB zu legen.
+  async encryptText(value: string): Promise<string> {
+    if (!this.key) throw new Error("vault locked");
+    return encryptJson(this.key, value);
+  }
+
+  async decryptText(value: string): Promise<string | null> {
+    if (!this.key) return null;
+    try { return await decryptJson<string>(this.key, value); } catch { return null; }
+  }
+
   // ---------- change feed ----------
 
   subscribe(fn: Listener): () => void {
@@ -217,6 +296,8 @@ export class Vault {
 
   async importRows(rows: EncryptedRow[]): Promise<void> {
     await db.rows.bulkPut(rows);
+    const now = Date.now();
+    await db.outbox.bulkPut(rows.map((row) => ({ id: row.id, queuedAt: now })));
     this.courses.clear(); this.students.clear(); this.nodes.clear();
     this.entries.clear(); this.scales.clear(); this.checklists.clear();
     this.incidents.clear(); this.seatplans.clear(); this.notes.clear();
@@ -225,8 +306,12 @@ export class Vault {
   }
 
   async importMeta(meta: VaultMeta): Promise<void> {
-    this.meta = meta;
-    await saveMeta(meta);
+    // Geräte-IDs wandern nicht mit Backups/Snapshots: Sonst hätten zwei Geräte
+    // dieselbe updatedBy-Kennung und gleichzeitige Änderungen würden nicht mehr
+    // als Sync-Konflikt erkannt.
+    const deviceId = this.meta?.deviceId ?? crypto.randomUUID();
+    this.meta = { ...meta, deviceId };
+    await saveMeta(this.meta);
   }
 }
 

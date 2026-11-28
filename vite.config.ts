@@ -13,7 +13,7 @@ export default defineConfig({
       manifest: {
         name: 'tinkeredu – Noten-App',
         short_name: 'tinkeredu',
-        description: 'Offline-Notenerfassung für Lehrkräfte',
+        description: 'Verschlüsselte Notenverwaltung mit Offline-Betrieb und SQL-Synchronisation',
         lang: 'de',
         theme_color: '#2563eb',
         background_color: '#fafafa',

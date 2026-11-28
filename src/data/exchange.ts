@@ -4,7 +4,7 @@
 
 import { vault } from "./vault";
 import type { VaultMeta } from "../domain/types";
-import type { EncryptedRow } from "./db";
+import { db, setMetaValue, type EncryptedRow } from "./db";
 
 export type BackupFile = {
   format: "tinkeredu-backup";
@@ -47,8 +47,11 @@ export async function importBackup(
   );
   if (!key) return { ok: false, reason: "Falsche PIN für dieses Backup." };
 
+  await db.rows.clear();
+  await db.outbox.clear();
   await vault.importMeta(payload.meta);
   await vault.importRows(payload.rows);
+  await setMetaValue("pendingReplaceAll", true);
   return { ok: true };
 }
 

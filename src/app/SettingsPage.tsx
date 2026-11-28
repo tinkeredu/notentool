@@ -1,12 +1,28 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { vault } from "../data/vault";
 import { useVault } from "./useVault";
 import { exportBackup, importBackup, downloadBlob, requestPersistentStorage } from "../data/exchange";
 import {
-  SyncSession, mergeRemoteRows, resolveConflict, describeRow, finishSync,
-  takeSnapshot, listSnapshots, restoreSnapshot, type Conflict,
+  clearServerConfig,
+  describeRow,
+  getServerConfig,
+  getSyncStatus,
+  listServerSnapshots,
+  listSnapshots,
+  resolveServerConflict,
+  restoreServerSnapshot,
+  restoreSnapshot,
+  publishVaultMeta,
+  saveServerConfig,
+  subscribeSyncStatus,
+  synchronize,
+  takeSnapshot,
+  testServerConnection,
+  uploadServerSnapshot,
+  type SyncStatus,
 } from "../data/sync";
-import type { SnapshotRow } from "../data/db";
+import { db, saveMeta, setMetaValue, type SnapshotRow } from "../data/db";
+import type { ConflictRow } from "../data/db";
 
 export function SettingsPage() {
   useVault();
@@ -19,12 +35,12 @@ export function SettingsPage() {
   const [reminderDays, setReminderDays] = useState(String(vault.meta?.backupReminderDays ?? 7));
 
   return (
-    <div className="space-y-6 max-w-lg">
+    <div className="space-y-6 max-w-2xl">
       <h1 className="text-xl font-semibold">Einstellungen</h1>
       {msg && <p className="text-sm bg-blue-50 border border-blue-200 rounded-lg p-3">{msg}</p>}
 
       <section className="bg-white border rounded-xl p-4 space-y-3">
-        <h2 className="font-medium">Backup</h2>
+        <h2 className="font-medium">Backup als Datei</h2>
         <p className="text-sm text-neutral-500">
           Letztes Backup: {vault.meta?.lastBackupAt
             ? new Date(vault.meta.lastBackupAt).toLocaleString("de-DE")
@@ -38,7 +54,6 @@ export function SettingsPage() {
             onBlur={async () => {
               const d = Math.max(1, Number(reminderDays) || 7);
               vault.meta!.backupReminderDays = d;
-              const { saveMeta } = await import("../data/db");
               await saveMeta(vault.meta!);
               setReminderDays(String(d));
             }} />
@@ -77,7 +92,7 @@ export function SettingsPage() {
                   const res = await importBackup(pendingFile, importPin);
                   setPendingFile(null); setImportPin("");
                   if (res.ok) {
-                    setMsg("Backup wiederhergestellt.");
+                    setMsg("Backup wiederhergestellt. Die Daten werden beim nächsten Sync zum Server übertragen.");
                     window.location.reload();
                   } else setMsg(res.reason ?? "Import fehlgeschlagen.");
                 }}>Ersetzen</button>
@@ -102,18 +117,29 @@ export function SettingsPage() {
               const probe = await unlock(pinOld, m.pinSalt, m.pinIterations, m.pinVerifier);
               if (!probe) { setMsg("Aktuelle PIN falsch."); return; }
               await vault.changePin(pinNew);
+              let published = true;
+              try { await publishVaultMeta(); }
+              catch {
+                published = false;
+                await setMetaValue("vaultMetaDirty", true);
+              }
               setPinOld(""); setPinNew("");
-              setMsg("PIN geändert — alle Daten neu verschlüsselt.");
+              setMsg(published
+                ? "PIN geändert. Der Master-Key wurde nur neu eingewickelt; vorhandene Daten bleiben unverändert lesbar."
+                : "PIN lokal geändert, aber der Server ist nicht erreichbar. Die Vault-Daten werden beim nächsten Sync nachgezogen.");
             }}>Ändern</button>
         </div>
-        <p className="text-xs text-neutral-400">Ohne PIN sind die Daten unleserlich. Eine vergessene PIN bedeutet Datenverlust.</p>
+        <p className="text-xs text-neutral-400">
+          Ohne PIN sind die Daten unleserlich. Nach einem PIN-Wechsel sollten andere Geräte einmal online synchronisieren;
+          falls sie die neue PIN noch nicht kennen, einmal mit der bisherigen PIN entsperren und synchronisieren.
+        </p>
       </section>
 
       <section className="bg-white border rounded-xl p-4 space-y-2">
         <h2 className="font-medium">Speicher</h2>
         <p className="text-sm text-neutral-500">
-          Auf iOS kann der Browser lokale Daten unter Speicherdruck löschen. „Persistenten
-          Speicher" anfordern reduziert dieses Risiko; regelmäßige Backups bleiben Pflicht.
+          Die App arbeitet offline mit einem verschlüsselten IndexedDB-Zwischenspeicher.
+          Der SQL-Server ist die zusätzliche zentrale Kopie; Datei-Backups bleiben als unabhängige Absicherung wichtig.
         </p>
         <button className="min-h-11 px-4 rounded-lg border text-sm"
           onClick={async () => {
@@ -125,148 +151,208 @@ export function SettingsPage() {
         <p className="text-xs text-neutral-400">Geräte-ID: {vault.meta?.deviceId}</p>
       </section>
 
-      <SnapshotsSection />
-      <SyncSection setMsg={setMsg} />
+      <SnapshotsSection setMsg={setMsg} />
+      <SqlSyncSection setMsg={setMsg} />
     </div>
   );
 }
 
-function SnapshotsSection() {
+function SnapshotsSection({ setMsg }: { setMsg: (m: string) => void }) {
   useVault();
   const [snaps, setSnaps] = useState<SnapshotRow[]>([]);
-  const refresh = async () => setSnaps(await listSnapshots());
-  useState(() => { void refresh(); });
+  const [serverSnaps, setServerSnaps] = useState<{ id: number; createdAt: number }[]>([]);
+  const refresh = async () => {
+    setSnaps(await listSnapshots());
+    try { setServerSnaps(await listServerSnapshots()); } catch { setServerSnaps([]); }
+  };
+  useEffect(() => { void refresh(); }, []);
+
   return (
     <section className="bg-white border rounded-xl p-4 space-y-3">
       <h2 className="font-medium">Wiederherstellungspunkte</h2>
-      <p className="text-sm text-neutral-500">Rotierende Snapshots (max. 10), verschlüsselt wie die Daten.</p>
-      <button className="min-h-11 px-4 rounded-lg border text-sm"
-        onClick={async () => { await takeSnapshot(); await refresh(); }}>
-        Snapshot jetzt erstellen
-      </button>
-      <ul className="divide-y">
-        {snaps.map((s) => (
-          <li key={s.id} className="py-2 flex items-center gap-3 text-sm">
-            <span>{new Date(s.createdAt).toLocaleString("de-DE")}</span>
-            <span className="text-neutral-400">{s.rows.length} Datensätze</span>
-            <button className="ml-auto text-xs text-red-600 px-2 py-1"
-              onClick={async () => {
-                if (!confirm("Auf diesen Snapshot zurücksetzen? Aktueller Stand wird überschrieben.")) return;
-                await restoreSnapshot(s.id);
-                window.location.reload();
-              }}>Wiederherstellen</button>
-          </li>
-        ))}
-        {snaps.length === 0 && <li className="py-2 text-sm text-neutral-400">Noch keine Snapshots.</li>}
-      </ul>
+      <p className="text-sm text-neutral-500">
+        Lokal rotierend (max. 10) und zusätzlich auf dem SQL-Server. Inhalte bleiben verschlüsselt.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button className="min-h-11 px-4 rounded-lg border text-sm"
+          onClick={async () => { await takeSnapshot(); await refresh(); }}>
+          Lokalen Snapshot erstellen
+        </button>
+        <button className="min-h-11 px-4 rounded-lg border text-sm"
+          onClick={async () => {
+            try {
+              await uploadServerSnapshot();
+              setMsg("Server-Snapshot hochgeladen.");
+              await refresh();
+            } catch (error) {
+              setMsg(error instanceof Error ? error.message : "Server-Snapshot fehlgeschlagen.");
+            }
+          }}>
+          Server-Snapshot erstellen
+        </button>
+      </div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div>
+          <h3 className="text-sm font-medium mb-1">Lokal</h3>
+          <ul className="divide-y">
+            {snaps.map((s) => (
+              <li key={s.id} className="py-2 flex items-center gap-3 text-sm">
+                <span>{new Date(s.createdAt).toLocaleString("de-DE")}</span>
+                <span className="text-neutral-400">{s.rows.length} Datensätze</span>
+                <button className="ml-auto text-xs text-red-600 px-2 py-1"
+                  onClick={async () => {
+                    if (!confirm("Auf diesen Snapshot zurücksetzen? Aktueller Stand wird überschrieben.")) return;
+                    await restoreSnapshot(s.id);
+                    window.location.reload();
+                  }}>Wiederherstellen</button>
+              </li>
+            ))}
+            {snaps.length === 0 && <li className="py-2 text-sm text-neutral-400">Keine lokalen Snapshots.</li>}
+          </ul>
+        </div>
+        <div>
+          <h3 className="text-sm font-medium mb-1">SQL-Server</h3>
+          <ul className="divide-y">
+            {serverSnaps.map((s) => (
+              <li key={s.id} className="py-2 flex items-center gap-3 text-sm">
+                <span>{new Date(s.createdAt).toLocaleString("de-DE")}</span>
+                <button className="ml-auto text-xs text-red-600 px-2 py-1"
+                  onClick={async () => {
+                    if (!confirm("Server-Snapshot wiederherstellen? Aktueller Stand wird überschrieben.")) return;
+                    await restoreServerSnapshot(s.id);
+                    window.location.reload();
+                  }}>Wiederherstellen</button>
+              </li>
+            ))}
+            {serverSnaps.length === 0 && <li className="py-2 text-sm text-neutral-400">Keine Server-Snapshots.</li>}
+          </ul>
+        </div>
+      </div>
     </section>
   );
 }
 
-function SyncSection({ setMsg }: { setMsg: (m: string) => void }) {
-  const sessRef = useRef<SyncSession | null>(null);
-  const [offer, setOffer] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [remoteOffer, setRemoteOffer] = useState("");
-  const [remoteAnswer, setRemoteAnswer] = useState("");
-  const [status, setStatus] = useState("");
-  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+function SqlSyncSection({ setMsg }: { setMsg: (m: string) => void }) {
+  const [serverUrl, setServerUrl] = useState("");
+  const [token, setToken] = useState("");
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [conflicts, setConflicts] = useState<ConflictRow[]>([]);
   const [desc, setDesc] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
 
-  const newSession = () => {
-    sessRef.current?.close();
-    const s = new SyncSession();
-    s.onOpen = () => setStatus("Verbunden — Daten werden ausgetauscht…");
-    s.onRows = async (rows, remoteLast) => {
-      const res = await mergeRemoteRows(rows, remoteLast);
-      setConflicts(res.conflicts);
-      await finishSync();
-      setStatus(`Sync fertig: ${res.applied} Datensätze übernommen, ${res.conflicts.length} Konflikte.`);
-      for (const c of res.conflicts) {
-        setDesc((d) => ({ ...d, [`${c.id}-l`]: "", [`${c.id}-r`]: "" }));
-        void describeRow(c.local).then((t) => setDesc((d) => ({ ...d, [`${c.id}-l`]: t })));
-        void describeRow(c.remote).then((t) => setDesc((d) => ({ ...d, [`${c.id}-r`]: t })));
-      }
-      setMsg("Synchronisation abgeschlossen.");
-    };
-    sessRef.current = s;
-    return s;
+  const refresh = async () => {
+    setStatus(await getSyncStatus());
+    const rows = await db.conflicts.orderBy("createdAt").reverse().toArray();
+    setConflicts(rows);
+    for (const c of rows) {
+      void describeRow(c.current).then((text) => setDesc((d) => ({ ...d, [`${c.conflictId}-server`]: text })));
+      void describeRow(c.incoming).then((text) => setDesc((d) => ({ ...d, [`${c.conflictId}-local`]: text })));
+    }
+  };
+
+  useEffect(() => {
+    void getServerConfig().then((cfg) => {
+      setServerUrl(cfg?.serverUrl ?? "");
+      setToken(cfg?.token ?? "");
+    });
+    void refresh();
+    return subscribeSyncStatus(() => { void refresh(); });
+  }, []);
+
+  const runSync = async () => {
+    setBusy(true);
+    try {
+      const report = await synchronize();
+      setMsg(report.message);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <section className="bg-white border rounded-xl p-4 space-y-3">
-      <h2 className="font-medium">Sync im selben Netz (Gerät ↔ Gerät)</h2>
+      <h2 className="font-medium">SQL-Synchronisation</h2>
       <p className="text-sm text-neutral-500">
-        Direktverbindung ohne Server: Gerät A erzeugt einen Code, Gerät B antwortet mit einem
-        Code, Gerät A fügt die Antwort ein. Danach werden die Daten direkt ausgetauscht
-        (Last-Write-Wins, Konflikte einzeln entscheidbar).
+        Zentrale SQL-Datenbank plus Offline-Outbox. Der Server speichert nur verschlüsselte Datensätze;
+        Konflikte bei gleichzeitiger Änderung desselben Datensatzes werden hier einzeln entschieden.
       </p>
-      {status && <p className="text-sm bg-blue-50 border border-blue-200 rounded-lg p-2">{status}</p>}
+      {status && (
+        <div className="text-sm bg-neutral-50 border rounded-lg p-3 space-y-1">
+          <p><strong>Status:</strong> {status.detail}</p>
+          <p className="text-neutral-500">
+            Letzter Sync: {status.lastSyncAt ? new Date(status.lastSyncAt).toLocaleString("de-DE") : "nie"}
+            {" · "}Wartend: {status.pending}{" · "}Konflikte: {status.conflicts}
+          </p>
+        </div>
+      )}
 
-      <div className="space-y-2">
-        <h3 className="text-sm font-medium">Als Gerät A (anbieten)</h3>
-        <button className="min-h-11 px-4 rounded-lg bg-blue-600 text-white text-sm"
-          onClick={async () => {
-            const s = newSession();
-            setOffer(await s.createOffer());
-            setStatus("Angebots-Code erzeugt — auf Gerät B einfügen.");
-          }}>
-          Angebots-Code erzeugen
-        </button>
-        {offer && (
-          <>
-            <textarea readOnly className="w-full border rounded p-2 text-xs font-mono h-20"
-              value={offer} onFocus={(e) => e.target.select()} />
-            <p className="text-xs text-neutral-500">1. Diesen Code auf Gerät B einfügen → dort entsteht ein Antwort-Code.</p>
-            <textarea className="w-full border rounded p-2 text-xs font-mono h-20"
-              placeholder="2. Antwort-Code von Gerät B hier einfügen"
-              value={remoteAnswer} onChange={(e) => setRemoteAnswer(e.target.value)} />
-            <button className="min-h-11 px-4 rounded-lg border text-sm"
-              onClick={async () => {
-                try { await sessRef.current?.acceptAnswer(remoteAnswer); setStatus("Verbinde…"); }
-                catch { setStatus("Antwort-Code ungültig."); }
-              }}>Antwort annehmen</button>
-          </>
-        )}
+      <div className="grid gap-2">
+        <label className="text-sm">Server-URL
+          <input className="mt-1 w-full border rounded-lg px-3 py-2 min-h-11" placeholder="https://example.de/notentool"
+            value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} />
+        </label>
+        <label className="text-sm">Sync-Token
+          <input type="password" className="mt-1 w-full border rounded-lg px-3 py-2 min-h-11" placeholder="Token aus config.php"
+            value={token} onChange={(e) => setToken(e.target.value)} />
+        </label>
       </div>
-
-      <div className="space-y-2 border-t pt-3">
-        <h3 className="text-sm font-medium">Als Gerät B (antworten)</h3>
-        <textarea className="w-full border rounded p-2 text-xs font-mono h-20"
-          placeholder="Angebots-Code von Gerät A hier einfügen"
-          value={remoteOffer} onChange={(e) => setRemoteOffer(e.target.value)} />
-        <button className="min-h-11 px-4 rounded-lg border text-sm"
+      <div className="flex flex-wrap gap-2">
+        <button disabled={busy} className="min-h-11 px-4 rounded-lg border text-sm disabled:opacity-50"
           onClick={async () => {
             try {
-              const s = newSession();
-              setAnswer(await s.acceptOffer(remoteOffer));
-              setStatus("Antwort-Code erzeugt — zurück auf Gerät A einfügen.");
-            } catch { setStatus("Angebots-Code ungültig."); }
+              await saveServerConfig({ serverUrl, token });
+              setMsg(await testServerConnection({ serverUrl, token }));
+              await refresh();
+            } catch (error) {
+              setMsg(error instanceof Error ? error.message : "Verbindung fehlgeschlagen.");
+            }
           }}>
-          Antwort-Code erzeugen
+          Speichern & Verbindung testen
         </button>
-        {answer && (
-          <textarea readOnly className="w-full border rounded p-2 text-xs font-mono h-20"
-            value={answer} onFocus={(e) => e.target.select()} />
-        )}
+        <button disabled={busy} className="min-h-11 px-4 rounded-lg bg-blue-600 text-white text-sm disabled:opacity-50"
+          onClick={runSync}>
+          Jetzt synchronisieren
+        </button>
+        <button className="min-h-11 px-4 rounded-lg border text-sm text-red-600"
+          onClick={async () => {
+            if (!confirm("Serververbindung auf diesem Gerät entfernen? Lokale Daten bleiben erhalten.")) return;
+            await clearServerConfig();
+            setServerUrl(""); setToken("");
+            await refresh();
+          }}>
+          Verbindung entfernen
+        </button>
       </div>
 
       {conflicts.length > 0 && (
         <div className="border-t pt-3 space-y-2">
-          <h3 className="text-sm font-medium text-red-600">{conflicts.length} Konflikte — beidseitig geändert</h3>
+          <h3 className="text-sm font-medium text-red-600">{conflicts.length} Konflikte — einzeln entscheiden</h3>
           {conflicts.map((c) => (
-            <div key={c.id} className="border rounded-lg p-2 text-xs space-y-1">
-              <p className="text-neutral-500">Tabelle {c.table} · {c.id.slice(0, 8)}…</p>
-              <div className="flex flex-col gap-1">
-                <button className="text-left border rounded p-2 bg-white"
-                  onClick={async () => { await resolveConflict(c, "local"); setConflicts((x) => x.filter((y) => y.id !== c.id)); }}>
-                  <strong>Dieses Gerät</strong> ({new Date(c.local.updatedAt).toLocaleString("de-DE")})<br />
-                  <code className="break-all">{desc[`${c.id}-l`] ?? "…"}</code>
+            <div key={c.conflictId} className="border rounded-lg p-3 text-xs space-y-2">
+              <p className="text-neutral-500">
+                Tabelle {c.table} · Datensatz {c.entityId.slice(0, 8)}… · {new Date(c.createdAt).toLocaleString("de-DE")}
+              </p>
+              <div className="grid md:grid-cols-2 gap-2">
+                <button className="text-left border rounded-lg p-3 bg-white min-h-11"
+                  onClick={async () => {
+                    await resolveServerConflict(c.conflictId, "current");
+                    setMsg("Server-Stand übernommen.");
+                    await refresh();
+                  }}>
+                  <strong>Server-Stand behalten</strong><br />
+                  <span className="text-neutral-500">{new Date(c.current.updatedAt).toLocaleString("de-DE")}</span><br />
+                  <code className="break-all">{desc[`${c.conflictId}-server`] ?? "…"}</code>
                 </button>
-                <button className="text-left border rounded p-2 bg-white"
-                  onClick={async () => { await resolveConflict(c, "remote"); setConflicts((x) => x.filter((y) => y.id !== c.id)); }}>
-                  <strong>Anderes Gerät</strong> ({new Date(c.remote.updatedAt).toLocaleString("de-DE")})<br />
-                  <code className="break-all">{desc[`${c.id}-r`] ?? "…"}</code>
+                <button className="text-left border rounded-lg p-3 bg-white min-h-11"
+                  onClick={async () => {
+                    await resolveServerConflict(c.conflictId, "incoming");
+                    setMsg("Dieser Geräte-Stand wurde auf den Server übernommen.");
+                    await refresh();
+                  }}>
+                  <strong>Dieses Gerät durchsetzen</strong><br />
+                  <span className="text-neutral-500">{new Date(c.incoming.updatedAt).toLocaleString("de-DE")}</span><br />
+                  <code className="break-all">{desc[`${c.conflictId}-local`] ?? "…"}</code>
                 </button>
               </div>
             </div>
