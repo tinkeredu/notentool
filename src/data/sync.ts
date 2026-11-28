@@ -312,7 +312,7 @@ export async function synchronize(): Promise<SyncReport> {
   lastError = "";
   emitStatus();
   try {
-    if (await getMetaValue<boolean>("vaultMetaDirty")) {
+    if ((await getMetaValue<boolean>("vaultMetaDirty")) || (await getMetaValue<boolean>("pendingReplaceAll"))) {
       await publishVaultMeta(cfg);
       await setMetaValue("vaultMetaDirty", false);
     }
