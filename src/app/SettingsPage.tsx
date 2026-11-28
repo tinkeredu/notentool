@@ -125,11 +125,14 @@ export function SettingsPage() {
               }
               setPinOld(""); setPinNew("");
               setMsg(published
-                ? "PIN geändert — alle Daten wurden neu verschlüsselt und werden erneut synchronisiert."
+                ? "PIN geändert. Der Master-Key wurde nur neu eingewickelt; vorhandene Daten bleiben unverändert lesbar."
                 : "PIN lokal geändert, aber der Server ist nicht erreichbar. Die Vault-Daten werden beim nächsten Sync nachgezogen.");
             }}>Ändern</button>
         </div>
-        <p className="text-xs text-neutral-400">Ohne PIN sind die Daten unleserlich. Eine vergessene PIN bedeutet Datenverlust.</p>
+        <p className="text-xs text-neutral-400">
+          Ohne PIN sind die Daten unleserlich. Nach einem PIN-Wechsel sollten andere Geräte einmal online synchronisieren;
+          falls sie die neue PIN noch nicht kennen, einmal mit der bisherigen PIN entsperren und synchronisieren.
+        </p>
       </section>
 
       <section className="bg-white border rounded-xl p-4 space-y-2">

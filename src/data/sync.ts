@@ -37,7 +37,7 @@ type WireRow = {
   revision: number;
 };
 
-type VaultPayload = Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier">;
+type VaultPayload = Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier" | "keyWrapped" | "keyId">;
 
 let running = false;
 let lastError = "";
@@ -163,26 +163,43 @@ export async function fetchServerVault(cfg?: ServerConfig | null): Promise<Vault
 export async function publishVaultMeta(cfg?: ServerConfig | null): Promise<void> {
   const config = cfg ?? await getServerConfig();
   if (!config || !vault.meta) return;
+  if (!vault.meta.keyWrapped || !vault.meta.keyId) throw new Error("Vault-Migration unvollständig. Bitte einmal entsperren.");
   await api(config, "update_vault", {
     pinSalt: vault.meta.pinSalt,
     pinIterations: vault.meta.pinIterations,
     pinVerifier: vault.meta.pinVerifier,
+    keyWrapped: vault.meta.keyWrapped ?? "",
+    keyId: vault.meta.keyId ?? "",
   });
 }
 
 async function ensureServerVault(cfg: ServerConfig): Promise<void> {
   if (!vault.meta) throw new Error("Vault ist gesperrt");
+  if (!vault.meta.keyWrapped || !vault.meta.keyId) throw new Error("Vault-Migration unvollständig. Bitte einmal entsperren.");
   const remote = await fetchServerVault(cfg);
   if (!remote) {
     await api(cfg, "init_vault", {
       pinSalt: vault.meta.pinSalt,
       pinIterations: vault.meta.pinIterations,
       pinVerifier: vault.meta.pinVerifier,
+      keyWrapped: vault.meta.keyWrapped ?? "",
+      keyId: vault.meta.keyId ?? "",
     });
     return;
   }
-  if (remote.pinSalt !== vault.meta.pinSalt || remote.pinVerifier !== vault.meta.pinVerifier) {
-    throw new Error("Der Server enthält einen anderen Vault oder die PIN wurde auf einem anderen Gerät geändert. Bitte Server-Vault in den Einstellungen prüfen.");
+  if (
+    remote.pinSalt !== vault.meta.pinSalt ||
+    remote.pinVerifier !== vault.meta.pinVerifier ||
+    (remote.keyWrapped ?? "") !== (vault.meta.keyWrapped ?? "") ||
+    (remote.keyId ?? "") !== (vault.meta.keyId ?? "")
+  ) {
+    if ((remote.keyId ?? "") !== "" && (vault.meta.keyId ?? "") !== "" && remote.keyId !== vault.meta.keyId) {
+      throw new Error("Der Server enthält einen anderen Vault (abweichender Master-Key). Bitte Server-Konfiguration prüfen.");
+    }
+    // Der Master-Key bleibt bei PIN-Wechseln gleich. Deshalb können wir die
+    // neue PIN-Hülle gefahrlos übernehmen; erst beim nächsten Entsperren wird
+    // die neue PIN benötigt.
+    await vault.updateCryptoMeta(remote);
   }
 }
 
@@ -375,7 +392,7 @@ export async function resolveServerConflict(conflictId: string, keep: "current" 
   emitStatus();
 }
 
-// Konflikt-Anzeige: Row entschlüsseln (gelingt nur bei gleichem PIN-Schlüssel).
+// Konflikt-Anzeige: Row entschlüsseln (gelingt nur mit dem passenden Master-Key).
 export async function describeRow(row: EncryptedRow): Promise<string> {
   const plain = await vault.decryptRow(row);
   if (plain === null) return "(nicht lesbar — abweichende PIN?)";

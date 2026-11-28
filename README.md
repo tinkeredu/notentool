@@ -31,9 +31,11 @@ Wird derselbe Datensatz auf zwei Geräten seit dem letzten Abgleich geändert, e
 
 ## Sicherheitsmodell
 
-- Die PIN erzeugt per PBKDF2-SHA-256 einen AES-GCM-256-Schlüssel.
+- Die App erzeugt einen zufälligen AES-GCM-256-Master-Key für alle fachlichen Daten.
+- Die PIN erzeugt per PBKDF2-SHA-256 nur den Schlüssel, mit dem dieser Master-Key eingewickelt wird.
 - Die PIN wird nicht gespeichert und nicht zum Server übertragen.
-- Der Server kennt nur Salt, Iterationszahl und einen Verifier zur PIN-Prüfung auf weiteren Geräten.
+- Der Server kennt nur Salt, Iterationszahl, den eingewickelten Master-Key und einen Verifier zur PIN-Prüfung auf weiteren Geräten.
+- PIN-Wechsel wickeln nur den Master-Key neu ein; vorhandene Daten müssen nicht erneut verschlüsselt oder komplett synchronisiert werden.
 - Das Sync-Token wird im Browser ebenfalls verschlüsselt abgelegt.
 - Eine vergessene PIN bedeutet Datenverlust. Das ist bewusst so gewählt.
 - HTTPS ist für den produktiven Betrieb zwingend empfohlen.
@@ -118,6 +120,8 @@ Beim ersten Sync werden Vault-Metadaten und alle verschlüsselten Datensätze au
 5. **Mit bestehendem Server-Vault verbinden** wählen.
 
 Danach synchronisieren beide Geräte über denselben verschlüsselten Vault.
+
+Bei einem PIN-Wechsel bleibt der Master-Key gleich; andere bereits eingerichtete Geräte übernehmen die neue PIN-Hülle beim nächsten Sync. Falls ein Gerät zu diesem Zeitpunkt gesperrt war, dort einmal mit der bisherigen PIN entsperren und synchronisieren — danach gilt die neue PIN.
 
 ## Offline-Arbeit und Sync-Verhalten
 

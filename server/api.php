@@ -112,12 +112,14 @@ try {
             respond(['ok' => true, 'serverTime' => nowMs()]);
 
         case 'get_vault':
-            $stmt = $pdo->query('SELECT pin_salt, pin_iterations, pin_verifier FROM vault_meta WHERE id = 1');
+            $stmt = $pdo->query('SELECT pin_salt, pin_iterations, pin_verifier, key_wrapped, key_id FROM vault_meta WHERE id = 1');
             $row = $stmt->fetch();
             respond(['ok' => true, 'vault' => $row ? [
                 'pinSalt' => $row['pin_salt'],
                 'pinIterations' => (int) $row['pin_iterations'],
                 'pinVerifier' => $row['pin_verifier'],
+                'keyWrapped' => $row['key_wrapped'],
+                'keyId' => $row['key_id'],
             ] : null]);
 
         case 'init_vault':
@@ -125,9 +127,11 @@ try {
             $salt = requireString($data, 'pinSalt', 256);
             $iterations = (int) ($data['pinIterations'] ?? 0);
             $verifier = requireString($data, 'pinVerifier', 4096);
+            $keyWrapped = requireString($data, 'keyWrapped', 4096);
+            $keyId = requireString($data, 'keyId', 100);
             if ($iterations < 10000) fail('pinIterations ungültig.');
-            $stmt = $pdo->prepare('INSERT INTO vault_meta (id, pin_salt, pin_iterations, pin_verifier, updated_at) VALUES (1, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id');
-            $stmt->execute([$salt, $iterations, $verifier, nowMs()]);
+            $stmt = $pdo->prepare('INSERT INTO vault_meta (id, pin_salt, pin_iterations, pin_verifier, key_wrapped, key_id, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id');
+            $stmt->execute([$salt, $iterations, $verifier, $keyWrapped, $keyId, nowMs()]);
             respond(['ok' => true]);
 
 
@@ -136,12 +140,14 @@ try {
             $salt = requireString($data, 'pinSalt', 256);
             $iterations = (int) ($data['pinIterations'] ?? 0);
             $verifier = requireString($data, 'pinVerifier', 4096);
+            $keyWrapped = requireString($data, 'keyWrapped', 4096);
+            $keyId = requireString($data, 'keyId', 100);
             if ($iterations < 10000) fail('pinIterations ungültig.');
-            $stmt = $pdo->prepare('UPDATE vault_meta SET pin_salt = ?, pin_iterations = ?, pin_verifier = ?, updated_at = ? WHERE id = 1');
-            $stmt->execute([$salt, $iterations, $verifier, nowMs()]);
+            $stmt = $pdo->prepare('UPDATE vault_meta SET pin_salt = ?, pin_iterations = ?, pin_verifier = ?, key_wrapped = ?, key_id = ?, updated_at = ? WHERE id = 1');
+            $stmt->execute([$salt, $iterations, $verifier, $keyWrapped, $keyId, nowMs()]);
             if ($stmt->rowCount() === 0) {
-                $ins = $pdo->prepare('INSERT INTO vault_meta (id, pin_salt, pin_iterations, pin_verifier, updated_at) VALUES (1, ?, ?, ?, ?)');
-                $ins->execute([$salt, $iterations, $verifier, nowMs()]);
+                $ins = $pdo->prepare('INSERT INTO vault_meta (id, pin_salt, pin_iterations, pin_verifier, key_wrapped, key_id, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?)');
+                $ins->execute([$salt, $iterations, $verifier, $keyWrapped, $keyId, nowMs()]);
             }
             respond(['ok' => true]);
 

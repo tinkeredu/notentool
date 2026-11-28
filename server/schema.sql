@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS vault_meta (
   pin_salt VARCHAR(128) NOT NULL,
   pin_iterations INT UNSIGNED NOT NULL,
   pin_verifier TEXT NOT NULL,
+  key_wrapped TEXT NOT NULL,
+  key_id VARCHAR(80) NOT NULL,
   updated_at BIGINT UNSIGNED NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

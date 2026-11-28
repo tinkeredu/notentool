@@ -30,7 +30,7 @@ export function PinGate() {
         await requestPersistentStorage();
       } else {
         const ok = await vault.unlock(pin);
-        if (!ok) { setError("Falsche PIN."); return; }
+        if (!ok) { setError("Falsche PIN. Nach einem PIN-Wechsel auf einem anderen Gerät zuerst die bisherige PIN verwenden und einmal online synchronisieren."); return; }
         void synchronize();
       }
       setPin(""); setPin2("");

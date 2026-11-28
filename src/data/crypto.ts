@@ -1,10 +1,10 @@
-// PIN-derived encryption (D2). PBKDF2-SHA256 -> AES-GCM-256.
-// Only the salt and a verifier ciphertext are stored unencrypted.
+// PIN-wrapped master-key encryption. PBKDF2-SHA256 -> AES-GCM-256.
+// Only salt, verifier ciphertext and the wrapped master key are stored unencrypted.
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-export type KeyPair = { key: CryptoKey; salt: string; iterations: number; verifier: string };
+export type KeyPair = { key: CryptoKey; salt: string; iterations: number; verifier: string; wrappedKey: string };
 
 const ITERATIONS = 250_000;
 
@@ -27,32 +27,50 @@ async function deriveKey(pin: string, salt: Uint8Array, iterations: number): Pro
     { name: "PBKDF2", salt: salt as BufferSource, iterations, hash: "SHA-256" },
     material,
     { name: "AES-GCM", length: 256 },
-    false,
+    true,
     ["encrypt", "decrypt"],
   );
 }
 
 const VERIFIER_PLAINTEXT = "tinkeredu-pin-check-v1";
 
-// Create a fresh key set for a new PIN.
-export async function createPinKeys(pin: string): Promise<KeyPair> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await deriveKey(pin, salt, ITERATIONS);
-  const verifier = await encryptJson(key, VERIFIER_PLAINTEXT);
-  return { key, salt: b64(salt), iterations: ITERATIONS, verifier };
+async function exportRawKey(key: CryptoKey): Promise<string> {
+  return b64(await crypto.subtle.exportKey("raw", key));
 }
 
-// Unlock with PIN against stored salt+verifier. Returns the key or null.
+async function importRawKey(rawB64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", unb64(rawB64) as BufferSource, "AES-GCM", true, ["encrypt", "decrypt"]);
+}
+
+// Create a fresh PIN wrapper around a random master key. Rows are encrypted
+// with the master key; changing the PIN only re-wraps that key.
+export async function createPinKeys(pin: string, masterKey?: CryptoKey): Promise<KeyPair> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const pinKey = await deriveKey(pin, salt, ITERATIONS);
+  const key = masterKey ?? await crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"],
+  );
+  const verifier = await encryptJson(pinKey, VERIFIER_PLAINTEXT);
+  const wrappedKey = await encryptJson(pinKey, await exportRawKey(key));
+  return { key, salt: b64(salt), iterations: ITERATIONS, verifier, wrappedKey };
+}
+
+// Unlock with PIN against stored salt+verifier. With keyWrapped present this
+// returns the master key; without it legacy vaults fall back to the PIN key.
 export async function unlock(
   pin: string,
   saltB64: string,
   iterations: number,
   verifier: string,
+  wrappedKey?: string,
 ): Promise<CryptoKey | null> {
   try {
-    const key = await deriveKey(pin, unb64(saltB64), iterations);
-    const plain = await decryptJson<string>(key, verifier);
-    return plain === VERIFIER_PLAINTEXT ? key : null;
+    const pinKey = await deriveKey(pin, unb64(saltB64), iterations);
+    const plain = await decryptJson<string>(pinKey, verifier);
+    if (plain !== VERIFIER_PLAINTEXT) return null;
+    if (!wrappedKey) return pinKey;
+    const rawMasterKey = await decryptJson<string>(pinKey, wrappedKey);
+    return await importRawKey(rawMasterKey);
   } catch {
     return null;
   }

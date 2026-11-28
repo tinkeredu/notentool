@@ -49,6 +49,8 @@ export class Vault {
       pinSalt: kp.salt,
       pinIterations: kp.iterations,
       pinVerifier: kp.verifier,
+      keyWrapped: kp.wrappedKey,
+      keyId: crypto.randomUUID(),
       lastBackupAt: null,
       backupReminderDays: 7,
     };
@@ -58,8 +60,8 @@ export class Vault {
 
   // Zweitgerät: dieselbe PIN/derselbe Schlüssel wie im Server-Vault,
   // aber eine eigene Geräte-ID für Sync und Konflikterkennung.
-  async setupFromServer(pin: string, remote: Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier">): Promise<boolean> {
-    const key = await unlock(pin, remote.pinSalt, remote.pinIterations, remote.pinVerifier);
+  async setupFromServer(pin: string, remote: Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier" | "keyWrapped" | "keyId">): Promise<boolean> {
+    const key = await unlock(pin, remote.pinSalt, remote.pinIterations, remote.pinVerifier, remote.keyWrapped);
     if (!key) return false;
     this.key = key;
     this.meta = {
@@ -67,6 +69,8 @@ export class Vault {
       pinSalt: remote.pinSalt,
       pinIterations: remote.pinIterations,
       pinVerifier: remote.pinVerifier,
+      keyWrapped: remote.keyWrapped,
+      keyId: remote.keyWrapped ? (remote.keyId ?? crypto.randomUUID()) : undefined,
       lastBackupAt: null,
       backupReminderDays: 7,
     };
@@ -79,10 +83,24 @@ export class Vault {
   async unlock(pin: string): Promise<boolean> {
     if (!this.meta) return false;
     const key = await unlock(
-      pin, this.meta.pinSalt, this.meta.pinIterations, this.meta.pinVerifier,
+      pin, this.meta.pinSalt, this.meta.pinIterations, this.meta.pinVerifier, this.meta.keyWrapped,
     );
     if (!key) return false;
     this.key = key;
+    if (!this.meta.keyWrapped) {
+      // Migration älterer lokaler Vaults: Der bisherige PIN-Key wird selbst
+      // zum Master-Key. Dadurch bleiben Rows, Snapshots und das verschluesselte
+      // Sync-Token ohne Reverschluesselung gueltig; nur die PIN-Huelle wird neu.
+      const legacySalt = this.meta.pinSalt;
+      const migrated = await createPinKeys(pin, key);
+      this.key = migrated.key;
+      this.meta.pinSalt = migrated.salt;
+      this.meta.pinIterations = migrated.iterations;
+      this.meta.pinVerifier = migrated.verifier;
+      this.meta.keyWrapped = migrated.wrappedKey;
+      this.meta.keyId = `legacy-${legacySalt}`;
+      await saveMeta(this.meta);
+    }
     await this.loadAll();
     this.emit();
     return true;
@@ -98,21 +116,22 @@ export class Vault {
   }
 
   async changePin(newPin: string): Promise<void> {
-    const kp = await createPinKeys(newPin);
-    const oldKey = this.key;
-    this.key = kp.key;
+    if (!this.key) throw new Error("vault locked");
+    // Nur den Master-Key neu einwickeln. Der Datenbestand bleibt unverändert
+    // lesbar und muss nicht erneut durch den Sync geschoben werden.
+    const kp = await createPinKeys(newPin, this.key);
     this.meta!.pinSalt = kp.salt;
     this.meta!.pinVerifier = kp.verifier;
     this.meta!.pinIterations = kp.iterations;
+    this.meta!.keyWrapped = kp.wrappedKey;
+    this.meta!.keyId ??= crypto.randomUUID();
     await saveMeta(this.meta!);
-    // re-encrypt every row under the new key and queue it for the SQL server
-    const rows = await db.rows.toArray();
-    for (const row of rows) {
-      const plain = await decryptJson(oldKey!, row.blob);
-      row.blob = await encryptJson(this.key, plain);
-      await db.rows.put(row);
-      await db.outbox.put({ id: row.id, queuedAt: Date.now() });
-    }
+  }
+
+  async updateCryptoMeta(remote: Pick<VaultMeta, "pinSalt" | "pinIterations" | "pinVerifier" | "keyWrapped" | "keyId">): Promise<void> {
+    if (!this.meta) return;
+    this.meta = { ...this.meta, ...remote };
+    await saveMeta(this.meta);
   }
 
   // ---------- loading ----------
@@ -247,7 +266,7 @@ export class Vault {
   }
 
   // Kleine nicht-personenbezogene Geheimnisse (z. B. das Sync-Token) mit demselben
-  // PIN-abgeleiteten Schlüssel schützen statt sie plaintext in IndexedDB zu legen.
+  // Master-Key schützen statt sie plaintext in IndexedDB zu legen.
   async encryptText(value: string): Promise<string> {
     if (!this.key) throw new Error("vault locked");
     return encryptJson(this.key, value);
