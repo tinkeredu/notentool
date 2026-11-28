@@ -3,6 +3,7 @@ import { vault } from "../data/vault";
 import { useVault } from "./useVault";
 import { parseCsv } from "../data/csv";
 import type { Course, Student } from "../domain/types";
+import { ContextMenu } from "./ContextMenu";
 
 function compressPhoto(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -134,29 +135,23 @@ function StudentRow({ student: s, onPhoto }: { student: Student; onPhoto: (f: Fi
           onChange={(e) => e.target.files?.[0] && onPhoto(e.target.files[0])} />
       </label>
       {editing ? (
-        <div className="flex flex-wrap gap-2 flex-1">
-          <input className="border rounded px-2 py-1.5 w-28" value={last} onChange={(e) => setLast(e.target.value)} />
-          <input className="border rounded px-2 py-1.5 w-28" value={first} onChange={(e) => setFirst(e.target.value)} />
-          <button className="min-h-11 px-3 rounded-lg bg-blue-600 text-white text-sm"
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <input className="w-32 rounded-lg border px-2 py-2" value={last} onChange={(e) => setLast(e.target.value)} />
+          <input className="w-32 rounded-lg border px-2 py-2" value={first} onChange={(e) => setFirst(e.target.value)} />
+          <button className="min-h-10 rounded-lg bg-blue-600 px-3 text-sm text-white"
             onClick={async () => {
               await vault.put("students", { ...s, lastName: last, firstName: first });
               setEditing(false);
-            }}>OK</button>
-          <button className="min-h-11 px-3 rounded-lg border text-sm"
-            onClick={async () => {
-              await vault.remove("students", s.id);
-              for (const [id, e] of vault.entries) {
-                if (e.studentId === s.id) await vault.remove("entries", id);
-              }
-            }}>Löschen</button>
+            }}>Speichern</button>
+          <button className="min-h-10 rounded-lg border px-3 text-sm" onClick={() => setEditing(false)}>Abbrechen</button>
         </div>
       ) : (
-        <button className="text-left flex-1 min-h-11" onClick={() => setEditing(true)}>
-          <span className="font-medium">{s.lastName}, {s.firstName}</span>
-        </button>
+        <div className="flex-1">
+          <div className="font-medium">{s.lastName}, {s.firstName}</div>
+        </div>
       )}
       <input
-        className="border rounded px-2 py-1.5 text-sm w-40"
+        className="w-40 rounded-lg border px-2 py-2 text-sm"
         placeholder="Bemerkung"
         value={note}
         onChange={(e) => setNote(e.target.value)}
@@ -164,6 +159,21 @@ function StudentRow({ student: s, onPhoto }: { student: Student; onPhoto: (f: Fi
           if (note !== s.note) await vault.put("students", { ...s, note });
         }}
       />
+      <ContextMenu label={`Aktionen für ${s.lastName}, ${s.firstName}`} items={[
+        { label: "Bearbeiten", onClick: () => setEditing(true) },
+        {
+          label: "Löschen", danger: true,
+          onClick: () => {
+            void (async () => {
+              if (!confirm(`${s.lastName}, ${s.firstName} inklusive aller Noten löschen?`)) return;
+              await vault.remove("students", s.id);
+              for (const [id, e] of vault.entries) {
+                if (e.studentId === s.id) await vault.remove("entries", id);
+              }
+            })();
+          },
+        },
+      ]} />
     </li>
   );
 }

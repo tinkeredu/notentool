@@ -6,6 +6,7 @@ import type { Course, GradingMode } from "../domain/types";
 import { DEFAULT_SCALE_GRADES, DEFAULT_SCALE_POINTS } from "../domain/grade";
 import { duplicateCourse } from "../data/duplicate";
 import { BackupBanner } from "./BackupBanner";
+import { ContextMenu } from "./ContextMenu";
 
 export function CoursesPage() {
   useVault();
@@ -78,20 +79,21 @@ export function CoursesPage() {
           {filtered.map((c) => {
             const count = [...vault.students.values()].filter((s) => s.courseId === c.id).length;
             return (
-              <li key={c.id}>
+              <li key={c.id} className="relative">
                 <Link
                   to={`/course/${c.id}`}
-                  className="block bg-white border rounded-xl p-4 hover:border-blue-300"
+                  className="block rounded-2xl border bg-white p-4 pr-14 shadow-sm transition hover:border-blue-300 hover:shadow"
                 >
                   <div className="font-medium">{c.name}</div>
-                  <div className="text-sm text-neutral-500">
+                  <div className="mt-1 text-sm text-neutral-500">
                     {count} Schüler · {c.gradingMode === "points" ? "Punkte 0–15" : "Noten 1–6"}
                   </div>
                 </Link>
-                <button className="mt-1 text-xs text-blue-600 px-2 py-1"
-                  onClick={(e) => { e.preventDefault(); setDupFor(c); }}>
-                  Duplizieren / Schuljahr
-                </button>
+                <div className="absolute right-2 top-2">
+                  <ContextMenu label={`Aktionen für ${c.name}`} items={[
+                    { label: "Duplizieren / Schuljahr übernehmen", onClick: () => setDupFor(c) },
+                  ]} />
+                </div>
               </li>
             );
           })}

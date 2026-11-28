@@ -2,6 +2,7 @@ import { useState } from "react";
 import { vault } from "../data/vault";
 import { useVault } from "./useVault";
 import type { Course, TreeNode } from "../domain/types";
+import { ContextMenu } from "./ContextMenu";
 
 // Grade tree editor: categories can nest arbitrarily; leaves are assessments
 // (optionally with maxPoints -> percent scale conversion).
@@ -118,30 +119,36 @@ function NodeRow({ node, course }: { node: TreeNode; course: Course }) {
                 await vault.put("nodes", { ...node, weight: w });
             }} />
         </label>
-        {node.kind === "assessment" && (
-          <button className="text-xs text-blue-600 px-2 py-1"
-            onClick={async () => {
-              if (node.scaleId) {
-                await vault.put("nodes", { ...node, scaleId: null });
-              } else if (course.scaleId) {
-                const base = vault.scales.get(course.scaleId);
-                if (!base) return;
-                const copy = await vault.put("scales", {
-                  ...base, id: crypto.randomUUID(), name: `Skala ${node.name}`,
-                  thresholds: base.thresholds.map((t) => ({ ...t })),
-                  updatedAt: 0, updatedBy: "",
-                });
-                await vault.put("nodes", { ...node, scaleId: copy.id });
-              }
-            }}>
-            {node.scaleId ? "Kursskala nutzen" : "Eigene Skala"}
-          </button>
-        )}
-        <button className="text-xs text-red-600 px-2 py-1"
-          onClick={async () => {
-            if (!confirm(`„${node.name}" inkl. aller Untereinträge und Noten löschen?`)) return;
-            await deleteSubtree(node.id);
-          }}>Löschen</button>
+        <ContextMenu label={`Aktionen für ${node.name}`} items={[
+          ...(node.kind === "assessment" ? [{
+            label: node.scaleId ? "Kursskala nutzen" : "Eigene Skala anlegen",
+            onClick: () => {
+              void (async () => {
+                if (node.scaleId) {
+                  await vault.put("nodes", { ...node, scaleId: null });
+                } else if (course.scaleId) {
+                  const base = vault.scales.get(course.scaleId);
+                  if (!base) return;
+                  const copy = await vault.put("scales", {
+                    ...base, id: crypto.randomUUID(), name: `Skala ${node.name}`,
+                    thresholds: base.thresholds.map((t) => ({ ...t })),
+                    updatedAt: 0, updatedBy: "",
+                  });
+                  await vault.put("nodes", { ...node, scaleId: copy.id });
+                }
+              })();
+            },
+          }] : []),
+          {
+            label: "Löschen", danger: true,
+            onClick: () => {
+              void (async () => {
+                if (!confirm(`„${node.name}" inkl. aller Untereinträge und Noten löschen?`)) return;
+                await deleteSubtree(node.id);
+              })();
+            },
+          },
+        ]} />
       </div>
       {kids.length > 0 && (
         <ul className="space-y-2">
