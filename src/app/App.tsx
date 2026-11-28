@@ -26,13 +26,20 @@ export default function App() {
       timer = window.setTimeout(() => { void synchronize(); }, 1200);
     };
     const unsub = vault.subscribe(schedule);
-    const online = () => { void synchronize(); };
-    window.addEventListener("online", online);
+    const syncNow = () => { void synchronize(); };
+    window.addEventListener("online", syncNow);
+    window.addEventListener("focus", syncNow);
+    // Wenn der Server nur kurz nicht erreichbar war, gibt es oft kein
+    // online-Event. Das Intervall holt solche Outbox-Staus und fremde
+    // Server-Aenderungen ohne manuelles Sync nach.
+    const retry = window.setInterval(syncNow, 30_000);
     void synchronize();
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(retry);
       unsub();
-      window.removeEventListener("online", online);
+      window.removeEventListener("online", syncNow);
+      window.removeEventListener("focus", syncNow);
     };
   }, [vault.isUnlocked]);
 
